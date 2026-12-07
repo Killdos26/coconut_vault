@@ -1,0 +1,84 @@
+name: Sync upstream and build
+
+# 원본(noncelab/coconut_vault)에 새 커밋이 생기면 포크에 가져와 합치고 APK를 자동으로 빌드한다.
+# 1) 원본 main을 포크의 main에 병합한다.
+# 2) main을 빌드 브랜치(feature/ci-apk-build)에 병합한다.
+# 3) 합쳐진 게 있으면 빌드 워크플로를 실행한다. (APK는 Artifacts에만 올라가고 릴리즈는 만들지 않는다)
+# 충돌이나 푸시 실패가 나면 아무것도 덮어쓰지 않고 Issues에 알림을 남긴다.
+# 예약 실행은 기본 브랜치(main)에 이 파일이 있어야 동작한다.
+on:
+  schedule:
+    - cron: '17 21 * * *' # 매일 06:17 KST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/noncelab/coconut_vault.git
+  UPSTREAM_BRANCH: main
+  BUILD_BRANCH: feature/ci-apk-build
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch upstream "$UPSTREAM_BRANCH"
+
+      - name: Merge upstream into main
+        id: main
+        run: |
+          before=$(git rev-parse HEAD)
+          if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            echo "main already contains upstream"
+          else
+            git merge --no-edit "upstream/$UPSTREAM_BRANCH" || { git merge --abort; echo "::error::main 병합 중 충돌"; exit 1; }
+            git push origin main
+          fi
+          [ "$before" != "$(git rev-parse HEAD)" ] && echo "changed=true" >> "$GITHUB_OUTPUT" || echo "changed=false" >> "$GITHUB_OUTPUT"
+
+      - name: Merge main into build branch
+        id: build
+        run: |
+          git checkout "$BUILD_BRANCH"
+          before=$(git rev-parse HEAD)
+          if git merge-base --is-ancestor main HEAD; then
+            echo "build branch already contains main"
+          else
+            git merge --no-edit main || { git merge --abort; echo "::error::빌드 브랜치 병합 중 충돌"; exit 1; }
+            git push origin "$BUILD_BRANCH"
+          fi
+          [ "$before" != "$(git rev-parse HEAD)" ] && echo "changed=true" >> "$GITHUB_OUTPUT" || echo "changed=false" >> "$GITHUB_OUTPUT"
+
+      # GITHUB_TOKEN으로 푸시하면 push 트리거가 동작하지 않아서 빌드를 직접 실행한다.
+      - name: Trigger APK build
+        if: steps.build.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-android-apk.yml --ref "$BUILD_BRANCH" -f release=false
+
+      - name: Report failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "원본 동기화 실패 ($(date -u +%Y-%m-%d))" \
+            --body "원본(noncelab/coconut_vault)과 동기화하다 실패했습니다. 충돌이거나, 원본이 .github/workflows 파일을 바꿔서 기본 토큰으로 푸시가 거부됐을 수 있습니다. 로그: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

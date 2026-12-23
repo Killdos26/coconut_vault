@@ -82,7 +82,8 @@ jobs:
         if: steps.build.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run build-android-apk.yml --ref "$BUILD_BRANCH" -f release=false
+        # upstream 리모트가 추가돼 있어서 저장소를 명시해야 한다.
+        run: gh workflow run build-android-apk.yml --repo "$GITHUB_REPOSITORY" --ref "$BUILD_BRANCH" -f release=false
 
       # 포크는 기본적으로 Issues가 꺼져 있어 실패할 수 있다. 그래도 실패 메일은 GitHub가 따로 보낸다.
       - name: Report failure

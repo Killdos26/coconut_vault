@@ -4,7 +4,8 @@ name: Sync upstream and build
 # 1) 원본 main을 포크의 main에 병합한다.
 # 2) main을 빌드 브랜치(feature/ci-apk-build)에 병합한다.
 # 3) 합쳐진 게 있으면 빌드 워크플로를 실행한다. (APK는 Artifacts에만 올라가고 릴리즈는 만들지 않는다)
-# 충돌이나 푸시 실패가 나면 아무것도 덮어쓰지 않고 Issues에 알림을 남긴다.
+# 충돌이나 푸시 실패가 나면 아무것도 덮어쓰지 않고 실패로 끝난다. (Issues가 켜져 있으면 이슈도 남긴다)
+# 원본의 .github/workflows 변경은 받지 않는다. 기본 토큰으로는 워크플로 파일을 푸시할 수 없기 때문이다.
 # 예약 실행은 기본 브랜치(main)에 이 파일이 있어야 동작한다.
 on:
   schedule:
@@ -49,7 +50,16 @@ jobs:
           if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
             echo "main already contains upstream"
           else
-            git merge --no-edit "upstream/$UPSTREAM_BRANCH" || { git merge --abort; echo "::error::main 병합 중 충돌"; exit 1; }
+            git merge --no-commit --no-ff "upstream/$UPSTREAM_BRANCH" || true
+            if git diff --name-only --diff-filter=U | grep -qv '^\.github/workflows/'; then
+              git merge --abort
+              echo "::error::main 병합 중 충돌"
+              exit 1
+            fi
+            # 기본 토큰은 워크플로 파일을 푸시할 수 없다. 원본의 .github/workflows 변경은 받지 않고 포크의 것을 그대로 둔다.
+            git checkout HEAD -- .github/workflows
+            git diff --cached --name-only --diff-filter=A HEAD -- .github/workflows | xargs -r git rm -q -f --
+            git commit --no-edit
             git push origin main
           fi
           [ "$before" != "$(git rev-parse HEAD)" ] && echo "changed=true" >> "$GITHUB_OUTPUT" || echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -74,8 +84,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run build-android-apk.yml --ref "$BUILD_BRANCH" -f release=false
 
+      # 포크는 기본적으로 Issues가 꺼져 있어 실패할 수 있다. 그래도 실패 메일은 GitHub가 따로 보낸다.
       - name: Report failure
         if: failure()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
